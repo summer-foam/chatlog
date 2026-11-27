@@ -15,7 +15,9 @@ var (
 func init() {
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		buildInfo = *bi
-		if len(bi.Main.Version) > 0 {
+		// 本地 go build 的 Main.Version 通常是 "(devel)"，不能覆盖
+		// 发布构建通过 -X 注入的版本号。
+		if len(bi.Main.Version) > 0 && bi.Main.Version != "(devel)" {
 			Version = bi.Main.Version
 		}
 	}
