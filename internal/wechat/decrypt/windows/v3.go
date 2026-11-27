@@ -63,7 +63,7 @@ func (d *V3Decryptor) deriveKeys(key []byte, salt []byte) ([]byte, []byte) {
 	return encKey, macKey
 }
 
-// Validate 验证密钥是否有效
+// Validate 验证密钥是否有效（密钥按 passphrase 处理，会先经过 PBKDF2）
 func (d *V3Decryptor) Validate(page1 []byte, key []byte) bool {
 	if len(page1) < d.pageSize || len(key) != common.KeySize {
 		return false
@@ -71,6 +71,38 @@ func (d *V3Decryptor) Validate(page1 []byte, key []byte) bool {
 
 	salt := page1[:common.SaltSize]
 	return common.ValidateKey(page1, key, salt, d.hashFunc, d.hmacSize, d.reserve, d.pageSize, d.deriveKeys)
+}
+
+// ValidateRaw 验证密钥是否有效（密钥已经是 SQLCipher 原始加密密钥，跳过 PBKDF2）
+func (d *V3Decryptor) ValidateRaw(page1 []byte, key []byte) bool {
+	if len(page1) < d.pageSize || len(key) != common.KeySize {
+		return false
+	}
+
+	salt := page1[:common.SaltSize]
+	return common.ValidateRawKey(page1, key, salt, d.hashFunc, d.hmacSize, d.reserve, d.pageSize)
+}
+
+// resolveKeys 自动识别密钥类型并返回实际用于解密的加密密钥与 MAC 密钥。
+// 先做只需 2 轮 PBKDF2 的原始密钥校验，再退回 64000 轮的 passphrase 校验，
+// 且派生结果直接复用，避免重复计算。
+func (d *V3Decryptor) resolveKeys(page1 []byte, key []byte) ([]byte, []byte, error) {
+	if len(page1) < d.pageSize || len(key) != common.KeySize {
+		return nil, nil, errors.ErrDecryptIncorrectKey
+	}
+	salt := page1[:common.SaltSize]
+
+	rawKey, rawMAC := common.DeriveRawKeys(key, salt, d.hashFunc)
+	if common.ValidateMAC(page1, rawMAC, d.hashFunc, d.hmacSize, d.reserve, d.pageSize) {
+		return rawKey, rawMAC, nil
+	}
+
+	encKey, macKey := d.deriveKeys(key, salt)
+	if common.ValidateMAC(page1, macKey, d.hashFunc, d.hmacSize, d.reserve, d.pageSize) {
+		return encKey, macKey, nil
+	}
+
+	return nil, nil, errors.ErrDecryptIncorrectKey
 }
 
 // Decrypt 解密数据库
@@ -87,13 +119,11 @@ func (d *V3Decryptor) Decrypt(ctx context.Context, dbfile string, hexKey string,
 		return err
 	}
 
-	// 验证密钥
-	if !d.Validate(dbInfo.FirstPage, key) {
-		return errors.ErrDecryptIncorrectKey
+	// 验证密钥并自动识别 passphrase / 原始密钥
+	encKey, macKey, err := d.resolveKeys(dbInfo.FirstPage, key)
+	if err != nil {
+		return err
 	}
-
-	// 计算密钥
-	encKey, macKey := d.deriveKeys(key, dbInfo.Salt)
 
 	// 打开数据库文件
 	dbFile, err := os.Open(dbfile)

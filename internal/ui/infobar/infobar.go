@@ -2,6 +2,7 @@ package infobar
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/sjzar/chatlog/internal/ui/style"
 
@@ -190,6 +191,22 @@ func (info *InfoBar) UpdateSession(text string) {
 }
 
 func (info *InfoBar) UpdateDataKey(key string) {
+	// 微信 4.1+ 可能是多把密钥，避免把整串密钥直接塞进 TUI；
+	// 分隔符与 decrypt.SplitKeys 保持一致（逗号/分号/空白/换行）。
+	parts := strings.FieldsFunc(key, func(r rune) bool {
+		switch r {
+		case ',', ';', ' ', '\t', '\r', '\n':
+			return true
+		}
+		return false
+	})
+	if len(parts) > 1 {
+		first := strings.TrimSpace(parts[0])
+		if len(first) > 12 {
+			first = first[:12] + "..."
+		}
+		key = fmt.Sprintf("%s (%d keys)", first, len(parts))
+	}
 	info.table.GetCell(sessionRow, valueCol2).SetText(key)
 }
 

@@ -20,6 +20,20 @@ func PlatformUnsupported(platform string, version int) *Error {
 	return Newf(nil, http.StatusBadRequest, "unsupported platform: %s v%d", platform, version).WithStack()
 }
 
+func EncryptedDBFileNotFound(dataDir string) *Error {
+	return Newf(nil, http.StatusBadRequest, "no encrypted WeChat database found under %s", dataDir).WithStack()
+}
+
+// WeChatKeyUnavailable 微信 4.0.3.39 起不再把数据密钥长期保留在内存中，
+// 自动提取会失败，这里给出可操作的替代方案。
+func WeChatKeyUnavailable(fullVersion string) *Error {
+	return Newf(nil, http.StatusBadRequest,
+		"微信 %s 已超过自动提取支持的版本（Windows 4.0.3.36 / macOS 4.0.3.80）："+
+			"新版本不再长期在内存中保留数据密钥。"+
+			"请用 wx_key / wcdb-key-tool 等工具提取密钥后，在「设置数据密钥」中手动填入"+
+			"（多个库的密钥可用逗号分隔），或临时降级到支持的版本获取一次密钥", fullVersion).WithStack()
+}
+
 func DecryptCreateCipherFailed(cause error) *Error {
 	return New(cause, http.StatusInternalServerError, "failed to create cipher").WithStack()
 }

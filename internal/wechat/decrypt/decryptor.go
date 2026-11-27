@@ -14,8 +14,11 @@ type Decryptor interface {
 	// Decrypt 解密数据库
 	Decrypt(ctx context.Context, dbfile string, key string, output io.Writer) error
 
-	// Validate 验证密钥是否有效
+	// Validate 验证密钥是否有效（密钥按 passphrase 处理）
 	Validate(page1 []byte, key []byte) bool
+
+	// ValidateRaw 验证密钥是否是有效的 SQLCipher 原始加密密钥（跳过 PBKDF2）
+	ValidateRaw(page1 []byte, key []byte) bool
 
 	// GetPageSize 返回页面大小
 	GetPageSize() int

@@ -237,6 +237,17 @@ func (c *Context) SetImgKey(key string) {
 	c.UpdateConfig()
 }
 
+// SetDataKey 设置并持久化数据密钥，同时同步当前账号，避免后续 Refresh 用旧值覆盖。
+func (c *Context) SetDataKey(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DataKey = key
+	if c.Current != nil {
+		c.Current.Key = key
+	}
+	c.UpdateConfig()
+}
+
 func (c *Context) SetAutoDecrypt(enabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

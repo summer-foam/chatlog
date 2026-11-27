@@ -71,6 +71,11 @@ func (d *V3Decryptor) Validate(page1 []byte, key []byte) bool {
 	return common.ValidateKey(page1, key, salt, d.hashFunc, d.hmacSize, d.reserve, d.pageSize, d.deriveKeys)
 }
 
+// ValidateRaw macOS V3 本身就直接使用原始密钥，与 Validate 等价
+func (d *V3Decryptor) ValidateRaw(page1 []byte, key []byte) bool {
+	return d.Validate(page1, key)
+}
+
 // Decrypt 解密数据库
 func (d *V3Decryptor) Decrypt(ctx context.Context, dbfile string, hexKey string, output io.Writer) error {
 	// 解码密钥

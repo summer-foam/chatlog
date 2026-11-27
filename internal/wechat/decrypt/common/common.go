@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 
+	"golang.org/x/crypto/pbkdf2"
+
 	"github.com/sjzar/chatlog/internal/errors"
 )
 
@@ -82,9 +84,38 @@ func ValidateKey(page1 []byte, key []byte, salt []byte, hashFunc func() hash.Has
 	}
 
 	_, macKey := deriveKeys(key, salt)
+	return ValidateMAC(page1, macKey, hashFunc, hmacSize, reserve, pageSize)
+}
+
+// DeriveRawKeys 当密钥已经是 SQLCipher 的原始加密密钥（而非 passphrase）时派生 MAC 密钥。
+// SQLCipher 使用 x'<hex>' 形式传入原始密钥时会跳过 PBKDF2，只对 MAC 密钥做 2 轮派生。
+func DeriveRawKeys(encKey []byte, salt []byte, hashFunc func() hash.Hash) ([]byte, []byte) {
+	macSalt := XorBytes(salt, 0x3a)
+	macKey := pbkdf2.Key(encKey, macSalt, 2, KeySize, hashFunc)
+	return encKey, macKey
+}
+
+// ValidateRawKey 验证密钥是否为 SQLCipher 原始加密密钥（跳过 PBKDF2）。
+func ValidateRawKey(page1 []byte, key []byte, salt []byte, hashFunc func() hash.Hash, hmacSize int, reserve int, pageSize int) bool {
+	if len(key) != KeySize {
+		return false
+	}
+
+	_, macKey := DeriveRawKeys(key, salt, hashFunc)
+	return ValidateMAC(page1, macKey, hashFunc, hmacSize, reserve, pageSize)
+}
+
+// ValidateMAC 用已派生好的 MAC 密钥校验数据库首页，避免调用方为了校验再派生一次。
+func ValidateMAC(page1 []byte, macKey []byte, hashFunc func() hash.Hash, hmacSize int, reserve int, pageSize int) bool {
+	if len(page1) < pageSize {
+		return false
+	}
 
 	mac := hmac.New(hashFunc, macKey)
 	dataEnd := pageSize - reserve + IVSize
+	if dataEnd > len(page1) || dataEnd+hmacSize > len(page1) {
+		return false
+	}
 	mac.Write(page1[SaltSize:dataEnd])
 
 	pageNoBytes := make([]byte, 4)

@@ -266,7 +266,7 @@ func (m *Manager) CommandKey(configPath string, pid int, force bool, showXorKey 
 			m.ctx.UpdateConfig()
 		}
 
-		result := fmt.Sprintf("Data Key: [%s]\nImage Key: [%s]", key, imgKey)
+		result := formatKeyResult(key, imgKey)
 		if m.ctx.Version == 4 && showXorKey {
 			if b, err := dat2img.ScanAndSetXorKey(m.ctx.DataDir); err == nil {
 				result += fmt.Sprintf("\nXor Key: [0x%X]", b)
@@ -293,7 +293,7 @@ func (m *Manager) CommandKey(configPath string, pid int, force bool, showXorKey 
 				m.ctx.Refresh()
 				m.ctx.UpdateConfig()
 			}
-			result := fmt.Sprintf("Data Key: [%s]\nImage Key: [%s]", key, imgKey)
+			result := formatKeyResult(key, imgKey)
 			if m.ctx.Version == 4 && showXorKey {
 				if b, err := dat2img.ScanAndSetXorKey(m.ctx.DataDir); err == nil {
 					result += fmt.Sprintf("\nXor Key: [0x%X]", b)
@@ -303,6 +303,32 @@ func (m *Manager) CommandKey(configPath string, pid int, force bool, showXorKey 
 		}
 	}
 	return "", fmt.Errorf("wechat process not found")
+}
+
+// formatKeyResult 输出密钥；微信 4.1+ 可能一个账号有多把数据库密钥。
+func formatKeyResult(dataKey, imgKey string) string {
+	var builder strings.Builder
+	keys := strings.FieldsFunc(dataKey, func(r rune) bool {
+		switch r {
+		case ',', ';', ' ', '\t', '\r', '\n':
+			return true
+		}
+		return false
+	})
+	if len(keys) <= 1 {
+		builder.WriteString(fmt.Sprintf("Data Key: [%s]\n", dataKey))
+	} else {
+		builder.WriteString("Data Key:\n")
+		for _, key := range keys {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			builder.WriteString(fmt.Sprintf("  [%s]\n", key))
+		}
+	}
+	builder.WriteString(fmt.Sprintf("Image Key: [%s]", imgKey))
+	return builder.String()
 }
 
 func (m *Manager) CommandDecrypt(configPath string, cmdConf map[string]any) error {

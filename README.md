@@ -4,6 +4,8 @@
 
 _聊天记录工具，帮助大家轻松使用自己的聊天数据_
 
+[![ImgMCP](https://cdn.imgmcp.com/imgmcp-logo-small.png)](https://imgmcp.com)
+
 [![Go Report Card](https://goreportcard.com/badge/github.com/sjzar/chatlog)](https://goreportcard.com/report/github.com/sjzar/chatlog)
 [![GoDoc](https://godoc.org/github.com/sjzar/chatlog?status.svg)](https://godoc.org/github.com/sjzar/chatlog)
 [![GitHub release](https://img.shields.io/github/release/sjzar/chatlog.svg)](https://github.com/sjzar/chatlog/releases)
@@ -16,7 +18,7 @@ _聊天记录工具，帮助大家轻松使用自己的聊天数据_
 
 - 从本地数据库文件中获取聊天数据
 - 支持 Windows / macOS 系统，兼容微信 3.x / 4.x 版本
-- 支持获取数据与图片密钥 (Windows < 4.0.3.36 / macOS < 4.0.3.80)
+- 支持获取数据与图片密钥（Windows 4.0.3.36 及以下、macOS 4.0.3.80 及以下；更高的 Windows 版本会尝试运行时 Config.Cipher 扫描，见[无法获取密钥](#无法获取密钥)）
 - 支持图片、语音等多媒体数据解密，支持 wxgf 格式解析
 - 支持自动解密数据库，并提供新消息 Webhook 回调
 - 提供 Terminal UI 界面，同时支持命令行工具和 Docker 镜像部署
@@ -41,7 +43,7 @@ _聊天记录工具，帮助大家轻松使用自己的聊天数据_
 - **macOS 用户**：获取密钥前需[临时关闭 SIP](#macos-版本说明)
 - **Windows 用户**：遇到界面显示问题请[使用 Windows Terminal](#windows-版本说明)
 - **集成 AI 助手**：查看 [MCP 集成指南](#mcp-集成)
-- **无法获取密钥**：查看 [FAQ](https://github.com/sjzar/chatlog/issues/197)
+- **无法获取密钥**：查看[无法获取密钥](#无法获取密钥)
 
 ## 安装指南
 
@@ -87,6 +89,8 @@ chatlog decrypt
 # 启动 HTTP 服务
 chatlog server
 ```
+
+> 自动获取密钥失败时，可用 `-k` 手动指定；微信 4.1+ 的多个数据库密钥用逗号分隔，例如 `chatlog decrypt -k <key1>,<key2>`。passphrase 与原始密钥会自动识别。
 
 ### Docker 部署
 
@@ -172,6 +176,30 @@ macOS 用户在获取密钥前需要临时关闭 SIP（系统完整性保护）�
 3. **获取密钥后**：可以重新启用 SIP（`csrutil enable`），不影响后续使用
 
 > Apple Silicon 用户注意：确保微信、chatlog 和终端都不在 Rosetta 模式下运行
+
+### 无法获取密钥
+
+微信从 **Windows 4.0.3.39 / macOS 4.0.3.88** 开始，不再把数据库的原始密钥长期保留在进程内存中，因此基于内存特征扫描的自动获取方式会失效，报错通常是 `no valid key found` 或 `no memory regions found`。
+
+当前版本会按以下顺序尝试：
+
+1. **SQLCipher 上下文 salt 锚定扫描**（4.1+ 首选）：用每个数据库首页的 16 字节 salt 在私有堆中定位 SQLCipher 连接上下文，校验附近的 32 字节原始密钥。该方式不依赖微信自身的 C++ 对象布局，对 4.1/4.2 小版本变化适应性最好。
+2. **内存特征扫描**：适用于 Windows ≤ 4.0.3.36、macOS ≤ 4.0.3.80。
+3. **`x'<key><salt>'` 字面量扫描**：兼容部分改造过密钥存储方式的版本。
+4. **Windows 4.1+ 运行时 `Config.Cipher` 只读扫描**：定位 WCDB 的 Cipher 配置对象，解码其中经过 XOR 混淆的密钥字符串，并用数据库首页的 HMAC 校验。该方式依赖微信内部结构，可能随版本变化而失效。
+5. **手动导入**：自动获取失败时，可用第三方工具（如 `wx_key`、`wcdb-key-tool`）提取密钥，然后：
+   - Terminal UI：`设置 - 设置数据密钥`，粘贴密钥；
+   - 命令行：`chatlog decrypt -k <key>` 或 `chatlog server -k <key>`；
+   - 配置文件：填写 `data_key`。
+
+微信 4.1+ 可能为每个数据库派生不同的密钥。此时：
+
+- 如果拿到的是 **passphrase**，填一个即可，chatlog 会用每个数据库自己的 salt 派生；
+- 如果拿到的是**每个库的原始密钥**，可以把多把密钥用逗号、分号或换行分隔后一起填入，解密时会逐库尝试；
+- 也兼容第三方工具输出的 `x'<64位 key><32位 salt>'`、`x'<key>'` 以及大写 hex，粘贴时会自动提取密钥部分；
+- passphrase 与原始密钥会自动识别，无需额外配置。
+
+> 降级到 4.0.3.36（Windows）/ 4.0.3.80（macOS）获取一次密钥后再升级，也是一条可行路径；但旧版本可能已经无法登录微信。
 
 ## HTTP API
 

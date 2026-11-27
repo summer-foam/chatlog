@@ -3,6 +3,7 @@ package wechat
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"github.com/sjzar/chatlog/internal/errors"
 	"github.com/sjzar/chatlog/internal/wechat/decrypt"
@@ -91,7 +92,12 @@ func (a *Account) GetKey(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 
-	validator, err := decrypt.NewValidator(process.Platform, process.Version, process.DataDir)
+	// 进程探测偶尔拿不到数据目录（例如数据库句柄未打开），回退到账号信息
+	dataDir := process.DataDir
+	if dataDir == "" {
+		dataDir = a.DataDir
+	}
+	validator, err := decrypt.NewValidator(process.Platform, process.Version, dataDir)
 	if err != nil {
 		return "", "", err
 	}
@@ -101,6 +107,11 @@ func (a *Account) GetKey(ctx context.Context) (string, string, error) {
 	// 提取密钥
 	dataKey, imgKey, err := extractor.Extract(ctx, process)
 	if err != nil {
+		// 新版微信不再把密钥留在内存中，给出可操作的提示而不是笼统的 no valid key
+		if (errors.Is(err, errors.ErrNoValidKey) || errors.Is(err, errors.ErrNoMemoryRegionsFound)) &&
+			keyMayNoLongerBeInMemory(a.Platform, a.FullVersion) {
+			return "", "", errors.WeChatKeyUnavailable(a.FullVersion)
+		}
 		return "", "", err
 	}
 
@@ -116,11 +127,16 @@ func (a *Account) GetKey(ctx context.Context) (string, string, error) {
 }
 
 // DecryptDatabase 解密数据库
-func (a *Account) DecryptDatabase(ctx context.Context, dbPath, outputPath string) error {
-	// 获取密钥
-	hexKey, _, err := a.GetKey(ctx)
+func (a *Account) DecryptDatabase(ctx context.Context, dbPath, outputPath string) (err error) {
+	// 获取密钥（4.1+ 可能是逗号分隔的多把密钥）
+	dataKey, _, err := a.GetKey(ctx)
 	if err != nil {
 		return err
+	}
+
+	keys := decrypt.SplitKeys(dataKey)
+	if len(keys) == 0 {
+		return errors.ErrKeyEmpty
 	}
 
 	// 创建解密器 - 传入平台信息和版本
@@ -129,13 +145,50 @@ func (a *Account) DecryptDatabase(ctx context.Context, dbPath, outputPath string
 		return err
 	}
 
-	// 创建输出文件
-	output, err := os.Create(outputPath)
+	// 先写临时文件，成功后再改名，避免失败时留下 0 字节或半截的 .db
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		return err
+	}
+	output, err := os.CreateTemp(filepath.Dir(outputPath), filepath.Base(outputPath)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	tempName := output.Name()
+	defer func() {
+		_ = output.Close()
+		if err != nil {
+			_ = os.Remove(tempName)
+		}
+	}()
 
-	// 解密数据库
-	return decryptor.Decrypt(ctx, dbPath, hexKey, output)
+	// 逐把密钥尝试，直到通过该库的 HMAC 校验
+	var lastErr error
+	for _, key := range keys {
+		if _, err := output.Seek(0, 0); err != nil {
+			return err
+		}
+		if err := output.Truncate(0); err != nil {
+			return err
+		}
+
+		decryptErr := decryptor.Decrypt(ctx, dbPath, key, output)
+		if decryptErr == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = decryptErr
+		if !errors.Is(decryptErr, errors.ErrDecryptIncorrectKey) {
+			break
+		}
+	}
+
+	if lastErr != nil {
+		return lastErr
+	}
+
+	if err := output.Close(); err != nil {
+		return err
+	}
+
+	return os.Rename(tempName, outputPath)
 }

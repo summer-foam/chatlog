@@ -3,6 +3,7 @@ package wechat
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,6 +29,7 @@ type Service struct {
 	lastEvents     map[string]time.Time
 	pendingActions map[string]bool
 	mutex          sync.Mutex
+	fileLocks      map[string]*sync.Mutex
 	fm             *filemonitor.FileMonitor
 }
 
@@ -44,7 +46,22 @@ func NewService(conf Config) *Service {
 		conf:           conf,
 		lastEvents:     make(map[string]time.Time),
 		pendingActions: make(map[string]bool),
+		fileLocks:      make(map[string]*sync.Mutex),
 	}
+}
+
+// lockFile 让同一个数据库文件的解密串行执行（自动解密和启动时解密可能并发触发）。
+func (s *Service) lockFile(path string) func() {
+	s.mutex.Lock()
+	lock, ok := s.fileLocks[path]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.fileLocks[path] = lock
+	}
+	s.mutex.Unlock()
+
+	lock.Lock()
+	return lock.Unlock
 }
 
 // GetWeChatInstances returns all running WeChat instances
@@ -143,11 +160,16 @@ func (s *Service) waitAndProcess(dbFile string) {
 	}
 }
 
-func (s *Service) DecryptDBFile(dbFile string) error {
+func (s *Service) DecryptDBFile(dbFile string) (err error) {
 
 	decryptor, err := decrypt.NewDecryptor(s.conf.GetPlatform(), s.conf.GetVersion())
 	if err != nil {
 		return err
+	}
+
+	keys := decrypt.SplitKeys(s.conf.GetDataKey())
+	if len(keys) == 0 {
+		return errors.ErrKeyEmpty
 	}
 
 	output := filepath.Join(s.conf.GetWorkDir(), dbFile[len(s.conf.GetDataDir()):])
@@ -155,27 +177,76 @@ func (s *Service) DecryptDBFile(dbFile string) error {
 		return err
 	}
 
-	outputTemp := output + ".tmp"
-	outputFile, err := os.Create(outputTemp)
+	// 同一文件串行处理，避免自动解密与启动时解密同时写临时文件
+	unlock := s.lockFile(dbFile)
+	defer unlock()
+
+	outputFile, err := os.CreateTemp(filepath.Dir(output), filepath.Base(output)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create output file: %v", err)
 	}
+	tempName := outputFile.Name()
+	closed := false
 	defer func() {
-		outputFile.Close()
-		if err := os.Rename(outputTemp, output); err != nil {
-			log.Debug().Err(err).Msgf("failed to rename %s to %s", outputTemp, output)
+		if !closed {
+			_ = outputFile.Close()
+		}
+		if err != nil {
+			// 没有成功解密时不要留下空的 .db，否则后续服务会误以为库存在
+			_ = os.Remove(tempName)
 		}
 	}()
 
-	if err := decryptor.Decrypt(context.Background(), dbFile, s.conf.GetDataKey(), outputFile); err != nil {
-		if err == errors.ErrAlreadyDecrypted {
-			if data, err := os.ReadFile(dbFile); err == nil {
-				outputFile.Write(data)
-			}
-			return nil
+	// 微信 4.1 之后同一个账号下不同数据库可能使用不同密钥，
+	// 因此逐个尝试候选密钥，直到有一个能通过该库的 HMAC 校验。
+	var lastErr error
+	for _, key := range keys {
+		if _, err := outputFile.Seek(0, 0); err != nil {
+			return fmt.Errorf("failed to seek output file: %v", err)
 		}
-		log.Err(err).Msgf("failed to decrypt %s", dbFile)
+		if err := outputFile.Truncate(0); err != nil {
+			return fmt.Errorf("failed to truncate output file: %v", err)
+		}
+
+		decryptErr := decryptor.Decrypt(context.Background(), dbFile, key, outputFile)
+		if decryptErr == nil {
+			lastErr = nil
+			break
+		}
+
+		if errors.Is(decryptErr, errors.ErrAlreadyDecrypted) {
+			input, openErr := os.Open(dbFile)
+			if openErr != nil {
+				return openErr
+			}
+			_, copyErr := io.Copy(outputFile, input)
+			_ = input.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			lastErr = nil
+			break
+		}
+
+		lastErr = decryptErr
+		// 只有"密钥不对"才值得换下一把；文件/IO 错误应立即返回
+		if !errors.Is(decryptErr, errors.ErrDecryptIncorrectKey) {
+			break
+		}
+	}
+
+	if lastErr != nil {
+		log.Err(lastErr).Msgf("failed to decrypt %s with %d candidate key(s)", dbFile, len(keys))
+		return lastErr
+	}
+
+	if err := outputFile.Close(); err != nil {
 		return err
+	}
+	closed = true
+
+	if err := os.Rename(tempName, output); err != nil {
+		return fmt.Errorf("failed to rename %s to %s: %w", tempName, output, err)
 	}
 
 	log.Debug().Msgf("Decrypted %s to %s", dbFile, output)

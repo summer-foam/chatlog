@@ -29,3 +29,6 @@ go.work.sum
 
 chatlog.exe# Added by goreleaser init:
 dist/
+
+# local portable toolchain used for Windows cgo builds
+.tools/
